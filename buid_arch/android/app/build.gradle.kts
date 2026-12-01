@@ -1,4 +1,8 @@
 import java.util.Properties
+import com.android.build.api.dsl.ApplicationExtension
+import org.gradle.api.Action
+import org.gradle.api.GradleException
+import org.gradle.api.execution.TaskExecutionGraph
 
 plugins {
     id("com.android.application")
@@ -32,15 +36,57 @@ fun requiredSigningProperty(
         ?.takeIf(String::isNotBlank)
         ?: error("Missing '$name' in android/$propertiesFile.")
 
-val isReleaseBuild = gradle.startParameter.taskNames.any {
-    it.contains("release", ignoreCase = true)
+val productionSigningPropertyNames = listOf(
+    "storeFile",
+    "storePassword",
+    "keyAlias",
+    "keyPassword",
+)
+val missingProductionSigningProperties = productionSigningPropertyNames.filter {
+    releaseSigningProperties.getProperty(it).isNullOrBlank()
 }
-if (isReleaseBuild && !releaseSigningPropertiesFile.isFile) {
-    error(
-        "Missing android/release-key.properties. Configure a production "
-            + "signing key before building a release artifact.",
-    )
-}
+val productionKeystoreFile = releaseSigningProperties
+    .getProperty("storeFile")
+    ?.takeIf(String::isNotBlank)
+    ?.let { rootProject.file(it) }
+val productionSigningIsConfigured =
+    releaseSigningPropertiesFile.isFile &&
+        missingProductionSigningProperties.isEmpty() &&
+        productionKeystoreFile?.isFile == true
+
+val productionReleaseArtifactTasks = setOf(
+    "assembleProductionRelease",
+    "bundleProductionRelease",
+    "packageProductionRelease",
+    "packageProductionReleaseBundle",
+    "packageProductionReleaseUniversalApk",
+    "signProductionReleaseBundle",
+)
+gradle.taskGraph.whenReady(object : Action<TaskExecutionGraph> {
+    override fun execute(taskGraph: TaskExecutionGraph) {
+        if (taskGraph.allTasks.any { it.name in productionReleaseArtifactTasks }) {
+            if (!releaseSigningPropertiesFile.isFile) {
+                throw GradleException(
+                    "Production release requires android/release-key.properties.",
+                )
+            }
+            if (missingProductionSigningProperties.isNotEmpty()) {
+                throw GradleException(
+                    "Production signing properties are missing or blank: " +
+                        "${missingProductionSigningProperties.joinToString()}.",
+                )
+            }
+            if (productionKeystoreFile?.isFile != true) {
+                throw GradleException(
+                    "The Production keystore referenced by " +
+                        "android/release-key.properties was not found.",
+                )
+            }
+        }
+    }
+})
+
+val appExtension = extensions.getByType<ApplicationExtension>()
 
 android {
     namespace = "com.buildarchsolutions.buildarch"
@@ -74,7 +120,7 @@ android {
                 )
             }
         }
-        if (releaseSigningPropertiesFile.isFile) {
+        if (productionSigningIsConfigured) {
             create("productionRelease") {
                 val releaseStoreFile = rootProject.file(
                     requiredSigningProperty(
@@ -119,16 +165,37 @@ android {
         versionName = flutter.versionName
     }
 
-    buildTypes {
-        getByName("debug") {
-            if (debugSigningPropertiesFile.isFile) {
-                signingConfig = signingConfigs.getByName("buildArchDebug")
-            }
+    flavorDimensions += "environment"
+
+    productFlavors {
+        create("development") {
+            dimension = "environment"
         }
 
-        getByName("release") {
-            if (releaseSigningPropertiesFile.isFile) {
-                signingConfig = signingConfigs.getByName("productionRelease")
+        create("production") {
+            dimension = "environment"
+        }
+    }
+
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        when (variant.name) {
+            "developmentDebug", "developmentRelease" -> {
+                if (debugSigningPropertiesFile.isFile) {
+                    variant.signingConfig.setConfig(
+                        appExtension.signingConfigs.getByName("buildArchDebug"),
+                    )
+                }
+            }
+
+            "productionRelease" -> {
+                if (productionSigningIsConfigured) {
+                    variant.signingConfig.setConfig(
+                        appExtension.signingConfigs.getByName("productionRelease"),
+                    )
+                }
             }
         }
     }

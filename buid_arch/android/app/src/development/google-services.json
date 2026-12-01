@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "1047915164017",
+    "project_id": "build-arch-development",
+    "storage_bucket": "build-arch-development.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1047915164017:android:1f91542602cbe00f4006d0",
+        "android_client_info": {
+          "package_name": "com.buildarchsolutions.buildarch"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1047915164017-fknhgeij76m8t9v2k3gtup9796r8n7hr.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.buildarchsolutions.buildarch",
+            "certificate_hash": "21c1d0ef38ffca658c9c3270b7eb12e456293f02"
+          }
+        },
+        {
+          "client_id": "1047915164017-t5bsqq1kbeaqq6ffhr7r80252fso03of.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBUsQJ0CYiXjWCfAViU9bBjn_i7rPOKkVo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1047915164017-t5bsqq1kbeaqq6ffhr7r80252fso03of.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

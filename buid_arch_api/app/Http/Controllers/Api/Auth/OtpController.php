@@ -8,10 +8,12 @@ use App\Models\User;
 use App\Services\GoogleIdentityVerificationConfigurationException;
 use App\Services\GoogleIdentityVerificationUnavailable;
 use App\Services\GoogleIdTokenVerifier;
-use App\Services\WhatsAppOtpSender;
+use App\Services\OtpNotificationService;
 use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -22,7 +24,7 @@ class OtpController extends Controller
 {
     public function send(
         Request $request,
-        WhatsAppOtpSender $whatsAppOtpSender,
+        OtpNotificationService $otpNotificationService,
     ): JsonResponse {
         $validated = $request->validate([
             'phone_number' => ['required', 'string', 'regex:/^\+[1-9]\d{7,14}$/'],
@@ -30,13 +32,13 @@ class OtpController extends Controller
 
         return $this->createOtpChallenge(
             $validated['phone_number'],
-            $whatsAppOtpSender,
+            $otpNotificationService,
         );
     }
 
     public function sendProfilePhoneOtp(
         Request $request,
-        WhatsAppOtpSender $whatsAppOtpSender,
+        OtpNotificationService $otpNotificationService,
     ): JsonResponse {
         $validated = $request->validate([
             'phone_number' => [
@@ -49,37 +51,27 @@ class OtpController extends Controller
 
         return $this->createOtpChallenge(
             $validated['phone_number'],
-            $whatsAppOtpSender,
+            $otpNotificationService,
         );
     }
 
     private function createOtpChallenge(
         string $phoneNumber,
-        WhatsAppOtpSender $whatsAppOtpSender,
+        OtpNotificationService $otpNotificationService,
     ): JsonResponse {
-        $useWhatsApp = $whatsAppOtpSender->isConfigured();
-        if (! $useWhatsApp && ! app()->environment('local')) {
+        $lock = Cache::lock('otp-request:'.hash('sha256', $phoneNumber), 30);
+        if (! $lock->get()) {
             return response()->json([
-                'message' => 'WhatsApp delivery is not configured.',
-            ], 503);
+                'message' => 'A code request is already in progress. Please try again shortly.',
+            ], 429)->header('Retry-After', '5');
         }
 
-        $code = (string) random_int(100000, 999999);
+        try {
+            $code = (string) random_int(100000, 999999);
 
-        OtpChallenge::where('phone_number', $phoneNumber)->delete();
-
-        $challenge = OtpChallenge::create([
-            'phone_number' => $phoneNumber,
-            'code_hash' => Hash::make($code),
-            'attempts' => 0,
-            'expires_at' => now()->addMinutes(5),
-        ]);
-
-        if ($useWhatsApp) {
             try {
-                $whatsAppOtpSender->send($phoneNumber, $code);
+                $otpNotificationService->send($phoneNumber, $code);
             } catch (\RuntimeException $error) {
-                $challenge->delete();
                 Log::warning('WhatsApp OTP delivery failed.', [
                     'exception' => $error::class,
                 ]);
@@ -89,22 +81,38 @@ class OtpController extends Controller
                 ], 503);
             }
 
+            try {
+                DB::transaction(function () use ($phoneNumber, $code): void {
+                    OtpChallenge::where('phone_number', $phoneNumber)->delete();
+
+                    OtpChallenge::create([
+                        'phone_number' => $phoneNumber,
+                        'code_hash' => Hash::make($code),
+                        'attempts' => 0,
+                        'expires_at' => now()->addMinutes(5),
+                    ]);
+                }, 3);
+            } catch (QueryException $error) {
+                Log::warning('OTP challenge persistence failed.', [
+                    'exception' => $error::class,
+                ]);
+
+                return response()->json([
+                    'message' => 'Could not save your verification request. Please try again.',
+                ], 503);
+            }
+
+            $message = config('services.otp_delivery_driver') === 'log'
+                ? 'Test code created. Check the Laravel log.'
+                : 'Verification code sent via WhatsApp.';
+
             return response()->json([
-                'message' => 'Verification code sent via WhatsApp.',
+                'message' => $message,
                 'expires_in' => 300,
             ]);
+        } finally {
+            $lock->release();
         }
-
-        // The local-only fallback keeps development usable without Meta credentials.
-        Log::info('Local development OTP', [
-            'phone_number' => $phoneNumber,
-            'code' => $code,
-        ]);
-
-        return response()->json([
-            'message' => 'Test code created. Check the Laravel log.',
-            'expires_in' => 300,
-        ]);
     }
 
     public function verify(Request $request): JsonResponse

@@ -171,20 +171,99 @@ limit. A phone number already assigned to another account cannot be attached.
 
 ## WhatsApp OTP delivery
 
-Configure `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`,
-`WHATSAPP_OTP_TEMPLATE`, and `WHATSAPP_OTP_TEMPLATE_LANGUAGE` in the API
-environment. Create and get approval for a WhatsApp **Authentication**
-template with an OTP copy-code button; the configured template name and
-language must exactly match the approved template. The API sends the generated
-six-digit code in the body and OTP button parameters. The code expires after
-five minutes. WhatsApp credentials must remain server-side and must not be
-committed to source control. See Meta's [authentication template guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/copy-code-button-authentication-templates).
+The Laravel backend selects OTP delivery with `OTP_DELIVERY_DRIVER`. The
+development environment example sets it to `log`; if unset, `local` and
+`development` default to `log`, while other environments default to
+`whatsapp`. Only `log` and `whatsapp` are supported. Selecting `whatsapp`
+requires `WHATSAPP_OTP_ENABLED=true` and valid Cloud API configuration; API
+failures return a generic HTTP 503 and never fall back to logging.
 
-Both `POST /api/auth/otp/request` and the authenticated profile phone request
-send codes through WhatsApp when these settings are present. In local
-development only, an unconfigured sender falls back to writing a test code to
-the Laravel log. A configured delivery failure returns a service-unavailable
-response and invalidates the newly created challenge.
+### Development OTP testing
+
+Set `APP_ENV=local` and `OTP_DELIVERY_DRIVER=log`. Request a code through the
+existing app flow, then read the configured Laravel log (usually
+`storage/logs/laravel.log`; deployments may use a different `LOG_CHANNEL`).
+The log contains the OTP and only the phone number's last four digits. Enter
+the OTP in the existing verification screen. No WhatsApp request is made.
+
+### Temporary production log delivery
+
+For controlled testing only, explicitly set `OTP_DELIVERY_DRIVER=log` in the
+production API environment. WhatsApp credentials are not required in this
+mode. OTPs will be written to the Laravel application log, but never returned
+by the API or sent to Flutter logs/UI.
+
+**This is temporary and exposes login codes to anyone who can read the
+application logs. Do not use this mode for real customer authentication.**
+Restrict log access to authorized server administrators, avoid copying codes
+into tickets or chat, and switch to WhatsApp as soon as the client configuration
+is ready. On the documented EC2 deployment, the usual log file is
+`/var/www/buildarch/buid_arch_api/storage/logs/laravel.log`.
+
+### Switch production to WhatsApp
+
+After Meta setup and template approval, set `OTP_DELIVERY_DRIVER=whatsapp` and
+`WHATSAPP_OTP_ENABLED=true` in the production API environment. Provide these
+server-side variables; never add credentials to Flutter or source control:
+
+- `WHATSAPP_ACCESS_TOKEN`
+- `WHATSAPP_PHONE_NUMBER_ID`
+- `WHATSAPP_BUSINESS_ACCOUNT_ID`
+- `WHATSAPP_GRAPH_API_VERSION`
+- `WHATSAPP_OTP_TEMPLATE`
+- `WHATSAPP_OTP_TEMPLATE_LANGUAGE`
+
+The template must be an approved **Authentication** template with a copy-code
+OTP button. The API sends the six-digit OTP in the template body and button
+parameters to the recipient's E.164 number without the leading `+`, as
+required by Meta's [copy-code authentication template guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/copy-code-button-authentication-templates).
+Errors and timeouts are logged without the OTP, token, or provider response.
+Test with an authorized WhatsApp recipient and complete OTP verification
+before treating delivery as ready; API acceptance alone does not confirm
+message receipt.
+
+OTP requests for the same phone number are serialized with a Laravel atomic
+cache lock. Multi-instance deployments must use a shared lock-capable cache
+store (for example database, Redis, or DynamoDB) and have its lock table
+configured; `array` is process-local and `file` locks are suitable only for a
+single host. The five-minute expiry, five verification attempts, three
+requests per ten minutes, E.164 validation, and single-use verification remain
+in effect.
+
+To configure Meta:
+
+1. Set up a Meta Business Portfolio and a WhatsApp Business Account (WABA).
+2. Add/verify the business phone number and enable it for the WhatsApp Cloud
+   API. Copy its **Phone Number ID** (not the displayed phone number).
+3. Create a server-side system-user access token with the required WhatsApp
+   messaging permissions (including `whatsapp_business_messaging`); never put
+   this token in Flutter or source control.
+4. Create an **Authentication** message template with a copy-code OTP button,
+   submit it for approval, and wait until Meta marks it approved. Record its
+   exact template name and language/locale. The message's code placeholder and
+   copy-code button must match Meta's authentication-template format.
+5. Provide the API deployment with the environment variables below. The WABA
+   ID is retained as configuration for account identification; sending uses
+   the phone number ID.
+
+Set the following variable names (values must be supplied by the deployment
+owner). When selecting WhatsApp, the access token, phone number ID, enable
+flag, Graph API version, template name, and template language are required;
+the WABA ID is useful account metadata and is not part of the send request:
+
+- `WHATSAPP_OTP_ENABLED` (`true` when selecting WhatsApp)
+- `WHATSAPP_ACCESS_TOKEN`
+- `WHATSAPP_PHONE_NUMBER_ID`
+- `WHATSAPP_BUSINESS_ACCOUNT_ID`
+- `WHATSAPP_GRAPH_API_VERSION`
+- `WHATSAPP_OTP_TEMPLATE`
+- `WHATSAPP_OTP_TEMPLATE_LANGUAGE`
+
+The API sends the OTP in the authentication template body and button
+parameters using the recipient's E.164 number without the leading `+`, as
+required by the Cloud API. API failures and timeouts are logged without the
+code, token, or provider response; clients receive only a safe retry message.
+See Meta's [copy-code authentication template guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/copy-code-button-authentication-templates).
 
 ## Shared project files
 

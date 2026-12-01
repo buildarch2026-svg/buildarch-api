@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "256914809014",
+    "project_id": "build-arch-production-17864",
+    "storage_bucket": "build-arch-production-17864.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:256914809014:android:635bbee10794462d29c617",
+        "android_client_info": {
+          "package_name": "com.buildarchsolutions.buildarch"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC_4Hxo5UY0kk4yzIBh_syszPnAmcCqfHg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

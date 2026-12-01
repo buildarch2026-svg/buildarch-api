@@ -6,16 +6,9 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
-class WhatsAppOtpSender
+class WhatsAppOtpDelivery implements OtpDeliveryInterface
 {
-    public function isConfigured(): bool
-    {
-        return filled(config('services.whatsapp.access_token'))
-            && filled(config('services.whatsapp.phone_number_id'))
-            && filled(config('services.whatsapp.otp_template'));
-    }
-
-    public function send(string $phoneNumber, string $code): void
+    public function deliver(string $phoneNumber, string $code): void
     {
         if (! $this->isConfigured()) {
             throw new RuntimeException('WhatsApp OTP delivery is not configured.');
@@ -67,5 +60,15 @@ class WhatsAppOtpSender
         if ($response->failed()) {
             throw new RuntimeException('WhatsApp OTP delivery was rejected.');
         }
+    }
+
+    private function isConfigured(): bool
+    {
+        return (bool) config('services.whatsapp.otp_enabled')
+            && filled(config('services.whatsapp.access_token'))
+            && filled(config('services.whatsapp.phone_number_id'))
+            && filled(config('services.whatsapp.otp_template'))
+            && filled(config('services.whatsapp.otp_template_language'))
+            && filled(config('services.whatsapp.graph_api_version'));
     }
 }

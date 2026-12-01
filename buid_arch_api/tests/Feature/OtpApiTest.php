@@ -6,10 +6,15 @@ use App\Models\OtpChallenge;
 use App\Models\User;
 use App\Services\GoogleIdentityVerificationUnavailable;
 use App\Services\GoogleIdTokenVerifier;
+use App\Services\LogOtpDelivery;
+use App\Services\OtpDeliveryInterface;
+use App\Services\WhatsAppOtpDelivery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Mockery\MockInterface;
 use Tests\TestCase;
 
@@ -29,6 +34,8 @@ class OtpApiTest extends TestCase
         $this->app['env'] = 'local';
         config([
             'services.google.client_id' => 'test-google-web-client-id',
+            'services.otp_delivery_driver' => 'log',
+            'services.whatsapp.otp_enabled' => false,
             'services.whatsapp.access_token' => null,
             'services.whatsapp.phone_number_id' => null,
             'services.whatsapp.otp_template' => null,
@@ -37,17 +44,69 @@ class OtpApiTest extends TestCase
         ]);
     }
 
+    public function test_single_and_daily_log_channels_use_restricted_permissions(): void
+    {
+        $single = config('logging.channels.single');
+        $this->assertSame('single', $single['driver']);
+        $this->assertSame(storage_path('logs/laravel.log'), $single['path']);
+        $this->assertNotEmpty($single['level']);
+        $this->assertSame(0640, $single['permission']);
+        $this->assertTrue($single['replace_placeholders']);
+
+        $daily = config('logging.channels.daily');
+        $this->assertSame('daily', $daily['driver']);
+        $this->assertSame(storage_path('logs/laravel.log'), $daily['path']);
+        $this->assertNotEmpty($daily['level']);
+        $this->assertGreaterThan(0, $daily['days']);
+        $this->assertSame(0640, $daily['permission']);
+        $this->assertTrue($daily['replace_placeholders']);
+    }
+
     public function test_request_creates_a_challenge_for_an_e164_number(): void
     {
+        config([
+            'services.whatsapp.otp_enabled' => true,
+            'services.whatsapp.access_token' => 'test-access-token',
+            'services.whatsapp.phone_number_id' => '123456789',
+            'services.whatsapp.otp_template' => 'build_arch_otp',
+        ]);
+        Http::fake();
+
+        $loggedCode = null;
+        Log::shouldReceive('info')
+            ->once()
+            ->withArgs(function (string $message, array $context) use (&$loggedCode): bool {
+                $loggedCode = $context['code'] ?? null;
+
+                return $message === 'OTP delivery via configured log driver'
+                    && ($context['phone_suffix'] ?? null) === '3210'
+                    && ! array_key_exists('phone_number', $context)
+                    && is_string($loggedCode)
+                    && preg_match('/^\d{6}$/', $loggedCode) === 1;
+            });
+
         $response = $this->postJson('/api/auth/otp/request', [
             'phone_number' => '+919876543210',
         ]);
 
-        $response->assertOk()->assertJsonPath('expires_in', 300);
+        $response->assertOk()
+            ->assertJsonPath('expires_in', 300)
+            ->assertJsonPath('message', 'Test code created. Check the Laravel log.')
+            ->assertJsonMissingPath('code');
+        Http::assertNothingSent();
         $this->assertDatabaseHas('otp_challenges', [
             'phone_number' => '+919876543210',
             'attempts' => 0,
         ]);
+        $this->assertTrue(Hash::check(
+            $loggedCode,
+            OtpChallenge::where('phone_number', '+919876543210')->value('code_hash'),
+        ));
+
+        $this->postJson('/api/auth/otp/verify', [
+            'phone_number' => '+919876543210',
+            'code' => $loggedCode,
+        ])->assertOk()->assertJsonPath('verified', true);
     }
 
     public function test_profile_phone_request_is_rate_limited(): void
@@ -82,7 +141,10 @@ class OtpApiTest extends TestCase
 
     public function test_request_sends_the_otp_using_the_configured_whatsapp_template(): void
     {
+        $this->app['env'] = 'production';
         config([
+            'services.otp_delivery_driver' => 'whatsapp',
+            'services.whatsapp.otp_enabled' => true,
             'services.whatsapp.access_token' => 'test-access-token',
             'services.whatsapp.phone_number_id' => '123456789',
             'services.whatsapp.otp_template' => 'build_arch_otp',
@@ -93,6 +155,7 @@ class OtpApiTest extends TestCase
 
             return Http::response(['messages' => [['id' => 'test-message-id']]], 200);
         });
+        Log::spy();
 
         $response = $this->postJson('/api/auth/otp/request', [
             'phone_number' => '+919876543210',
@@ -117,20 +180,110 @@ class OtpApiTest extends TestCase
                 && $request['type'] === 'template'
                 && $request['template']['name'] === 'build_arch_otp'
                 && $request['template']['language']['code'] === 'en_US'
-                && $request['template']['components'][0]['parameters'][0]['text'] === $sentCode;
+                && $request['template']['components'][0]['parameters'][0]['text'] === $sentCode
+                && $request['template']['components'][1]['sub_type'] === 'url'
+                && $request['template']['components'][1]['parameters'][0]['text'] === $sentCode;
         });
+        Log::shouldNotHaveReceived('info');
+    }
+
+    public function test_service_binding_selects_configured_delivery_driver(): void
+    {
+        config(['services.otp_delivery_driver' => 'log']);
+        $this->assertInstanceOf(
+            LogOtpDelivery::class,
+            $this->app->make(OtpDeliveryInterface::class),
+        );
+
+        config(['services.otp_delivery_driver' => 'whatsapp']);
+        $this->assertInstanceOf(
+            WhatsAppOtpDelivery::class,
+            $this->app->make(OtpDeliveryInterface::class),
+        );
+    }
+
+    public function test_production_log_driver_writes_otp_without_calling_whatsapp(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.otp_delivery_driver' => 'log']);
+        Http::fake();
+
+        $loggedCode = null;
+        Log::shouldReceive('info')
+            ->once()
+            ->withArgs(function (string $message, array $context) use (&$loggedCode): bool {
+                $loggedCode = $context['code'] ?? null;
+
+                return $message === 'OTP delivery via configured log driver'
+                    && ($context['phone_suffix'] ?? null) === '3210'
+                    && ! array_key_exists('phone_number', $context)
+                    && is_string($loggedCode)
+                    && preg_match('/^\d{6}$/', $loggedCode) === 1;
+            });
+
+        $this->postJson('/api/auth/otp/request', [
+            'phone_number' => '+919876543210',
+        ])->assertOk()
+            ->assertJsonPath('message', 'Test code created. Check the Laravel log.')
+            ->assertJsonMissingPath('code');
+
+        Http::assertNothingSent();
+        $this->assertTrue(Hash::check(
+            $loggedCode,
+            OtpChallenge::where('phone_number', '+919876543210')->value('code_hash'),
+        ));
+        $this->postJson('/api/auth/otp/verify', [
+            'phone_number' => '+919876543210',
+            'code' => $loggedCode,
+        ])->assertOk()->assertJsonPath('verified', true);
     }
 
     public function test_failed_whatsapp_delivery_does_not_leave_an_active_challenge(): void
     {
+        $this->app['env'] = 'production';
         config([
+            'services.otp_delivery_driver' => 'whatsapp',
+            'services.whatsapp.otp_enabled' => true,
             'services.whatsapp.access_token' => 'test-access-token',
             'services.whatsapp.phone_number_id' => '123456789',
             'services.whatsapp.otp_template' => 'build_arch_otp',
         ]);
-        Http::fake([
-            'https://graph.facebook.com/*' => Http::response(['error' => ['message' => 'rejected']], 400),
+        $sentCode = null;
+        Http::fake(function (HttpRequest $request) use (&$sentCode) {
+            $sentCode = $request['template']['components'][0]['parameters'][0]['text'];
+
+            return Http::response([
+                'error' => ['message' => "rejected {$sentCode} test-access-token"],
+            ], 400);
+        });
+        Log::spy();
+
+        $response = $this->postJson('/api/auth/otp/request', [
+            'phone_number' => '+919876543210',
         ]);
+        $response->assertServiceUnavailable()
+            ->assertJsonPath(
+                'message',
+                'Could not send a verification code. Please try again.',
+            )
+            ->assertJsonMissing(['test-access-token'])
+            ->assertDontSee($sentCode);
+
+        $this->assertDatabaseMissing('otp_challenges', [
+            'phone_number' => '+919876543210',
+        ]);
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with('WhatsApp OTP delivery failed.', ['exception' => \RuntimeException::class]);
+        Log::shouldNotHaveReceived('info');
+    }
+
+    public function test_production_does_not_fall_back_to_logging_when_whatsapp_is_disabled(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.otp_delivery_driver' => 'whatsapp']);
+        Http::fake();
+        Log::spy();
 
         $this->postJson('/api/auth/otp/request', [
             'phone_number' => '+919876543210',
@@ -140,6 +293,141 @@ class OtpApiTest extends TestCase
                 'Could not send a verification code. Please try again.',
             );
 
+        Http::assertNothingSent();
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with('WhatsApp OTP delivery failed.', ['exception' => \RuntimeException::class]);
+        Log::shouldNotHaveReceived('info');
+        $this->assertDatabaseMissing('otp_challenges', [
+            'phone_number' => '+919876543210',
+        ]);
+    }
+
+    public function test_production_missing_whatsapp_configuration_fails_safely(): void
+    {
+        $this->app['env'] = 'production';
+        config([
+            'services.otp_delivery_driver' => 'whatsapp',
+            'services.whatsapp.otp_enabled' => true,
+        ]);
+        Http::fake();
+        Log::shouldReceive('warning')
+            ->once()
+            ->with('WhatsApp OTP delivery failed.', ['exception' => \RuntimeException::class]);
+
+        $this->postJson('/api/auth/otp/request', [
+            'phone_number' => '+919876543210',
+        ])->assertServiceUnavailable()
+            ->assertJsonPath(
+                'message',
+                'Could not send a verification code. Please try again.',
+            );
+
+        Http::assertNothingSent();
+        $this->assertDatabaseMissing('otp_challenges', [
+            'phone_number' => '+919876543210',
+        ]);
+    }
+
+    public function test_failed_whatsapp_resend_preserves_existing_valid_challenge(): void
+    {
+        $this->app['env'] = 'production';
+        config([
+            'services.otp_delivery_driver' => 'whatsapp',
+            'services.whatsapp.otp_enabled' => true,
+            'services.whatsapp.access_token' => 'test-access-token',
+            'services.whatsapp.phone_number_id' => '123456789',
+            'services.whatsapp.otp_template' => 'build_arch_otp',
+        ]);
+        Http::fake([
+            'https://graph.facebook.com/*' => Http::response(['error' => ['message' => 'rejected']], 400),
+        ]);
+        Log::shouldReceive('warning')
+            ->once()
+            ->with('WhatsApp OTP delivery failed.', ['exception' => \RuntimeException::class]);
+
+        $existing = OtpChallenge::create([
+            'phone_number' => '+919876543210',
+            'code_hash' => Hash::make('123456'),
+            'attempts' => 0,
+            'expires_at' => now()->addMinutes(5),
+        ]);
+
+        $this->postJson('/api/auth/otp/request', [
+            'phone_number' => '+919876543210',
+        ])->assertServiceUnavailable();
+
+        $this->assertDatabaseHas('otp_challenges', [
+            'id' => $existing->id,
+            'phone_number' => '+919876543210',
+            'code_hash' => $existing->code_hash,
+            'attempts' => 0,
+        ]);
+
+        $this->postJson('/api/auth/otp/verify', [
+            'phone_number' => '+919876543210',
+            'code' => '123456',
+        ])->assertOk()->assertJsonPath('verified', true);
+    }
+
+    public function test_concurrent_requests_for_the_same_phone_are_serialized(): void
+    {
+        $this->app['env'] = 'production';
+        config([
+            'services.otp_delivery_driver' => 'whatsapp',
+            'services.whatsapp.otp_enabled' => true,
+            'services.whatsapp.access_token' => 'test-access-token',
+            'services.whatsapp.phone_number_id' => '123456789',
+            'services.whatsapp.otp_template' => 'build_arch_otp',
+        ]);
+        $overlappingResponse = null;
+        Http::fake(function () use (&$overlappingResponse) {
+            $overlappingResponse = $this->postJson('/api/auth/otp/request', [
+                'phone_number' => '+919876543210',
+            ]);
+
+            return Http::response(['messages' => [['id' => 'test-message-id']]], 200);
+        });
+
+        $this->postJson('/api/auth/otp/request', [
+            'phone_number' => '+919876543210',
+        ])->assertOk();
+
+        $overlappingResponse->assertTooManyRequests()
+            ->assertHeader('Retry-After', '5');
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount('otp_challenges', 1);
+    }
+
+    public function test_whatsapp_network_failure_returns_a_safe_error_and_cleans_challenge(): void
+    {
+        $this->app['env'] = 'production';
+        config([
+            'services.otp_delivery_driver' => 'whatsapp',
+            'services.whatsapp.otp_enabled' => true,
+            'services.whatsapp.access_token' => 'test-access-token',
+            'services.whatsapp.phone_number_id' => '123456789',
+            'services.whatsapp.otp_template' => 'build_arch_otp',
+        ]);
+        Http::fake(function () {
+            throw new ConnectionException('sensitive transport details');
+        });
+        Log::spy();
+
+        $this->postJson('/api/auth/otp/request', [
+            'phone_number' => '+919876543210',
+        ])->assertServiceUnavailable()
+            ->assertJsonPath(
+                'message',
+                'Could not send a verification code. Please try again.',
+            )
+            ->assertDontSee('test-access-token')
+            ->assertDontSee('sensitive transport details');
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with('WhatsApp OTP delivery failed.', ['exception' => \RuntimeException::class]);
+        Log::shouldNotHaveReceived('info');
         $this->assertDatabaseMissing('otp_challenges', [
             'phone_number' => '+919876543210',
         ]);

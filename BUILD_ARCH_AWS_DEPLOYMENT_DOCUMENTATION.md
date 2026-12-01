@@ -670,6 +670,30 @@ Laravel:
 /var/www/buildarch/buid_arch_api/storage/logs/laravel.log
 ```
 
+### Restrict Laravel log permissions
+
+The Laravel `single` and `daily` channels create log files with mode `0640`.
+Set the log directory to `www-data:www-data` and mode `0750`, then align
+existing Laravel log files. Run these commands only after reviewing the target
+path and current owners:
+
+```bash
+LOG_DIR=/var/www/buildarch/buid_arch_api/storage/logs
+sudo chown www-data:www-data "$LOG_DIR"
+sudo chmod 750 "$LOG_DIR"
+sudo find "$LOG_DIR" -maxdepth 1 -type f -name 'laravel*.log' -exec chown www-data:www-data {} +
+sudo find "$LOG_DIR" -maxdepth 1 -type f -name 'laravel*.log' -exec chmod 640 {} +
+sudo stat -c '%a %U:%G %n' "$LOG_DIR"
+sudo find "$LOG_DIR" -maxdepth 1 -type f -name 'laravel*.log' -exec stat -c '%a %U:%G %n' {} \;
+```
+
+The `stat` commands show permissions and ownership only; they do not display
+log contents. The `daily` handler passes the configured `0640` mode to
+Monolog when it creates rotated files, so new daily log files retain the
+restriction. PHP-FPM runs as `www-data` and can create/write the files. If
+another process writes Laravel logs, ensure it uses the same restricted
+account/group. Do not make the project or log directory world-writable.
+
 Nginx access log:
 
 ``` text

@@ -49,8 +49,10 @@ Laravel `.env`, or use ADB reverse. Before building, set these process
 environment variables from the approved production client configuration:
 
 - `BUILDARCH_PROD_FIREBASE_PROJECT_ID`
-- `BUILDARCH_PROD_GOOGLE_WEB_CLIENT_ID`
 - `BUILDARCH_PROD_REVERB_APP_KEY`
+
+The production Web OAuth client ID is configured in `build_production.ps1` and
+passed to Flutter as `GOOGLE_WEB_CLIENT_ID`.
 
 The Android ID is fixed in Gradle as
 `com.buildarchsolutions.buildarch`; it is not selected by a production
@@ -103,10 +105,9 @@ complete a Community profile without another sign-in.
 ## Google sign-in
 Configure the same Google Web OAuth client ID in the Laravel API's
 `GOOGLE_WEB_CLIENT_ID` setting and the Flutter build's
-`GOOGLE_WEB_CLIENT_ID` Dart define. For the Android production build, provide
-the approved ID as `BUILDARCH_PROD_GOOGLE_WEB_CLIENT_ID` before running
-`.\build_production.ps1`. The Android package name and production signing
-fingerprints must also be registered with Google OAuth.
+`GOOGLE_WEB_CLIENT_ID` Dart define. The production builder passes the
+configured production client ID automatically. The Android package name and
+production signing fingerprints must also be registered with Google OAuth.
 
 The API verifies the Google ID token signature, audience, issuer, and expiry
 before creating or linking an account. It uses only identity claims from that

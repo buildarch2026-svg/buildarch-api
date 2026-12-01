@@ -266,7 +266,8 @@ if (!$firebaseApiKey -or !$firebaseProjectId -or !$firebaseSenderId -or
 Push-Location $appPath
 try {
     & $flutter.Source run `
-        -d $DeviceId `
+    --flavor development `
+    -d $DeviceId `
         "--dart-define=API_BASE_URL=$apiBaseUrl" `
         --dart-define="GOOGLE_WEB_CLIENT_ID=$googleClientId" `
         "--dart-define=REVERB_APP_KEY=$reverbAppKey" `
